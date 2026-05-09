@@ -161,14 +161,37 @@ Start:
 python3 analyze.py mongodb.log --tui
 ```
 
-Hotkeys:
+### Main Hotkeys:
 - `1` — Query Type (Shape) view
 - `2` — Collection (Namespace) view
 - `3` — IP view
 - `4` — Time view
 - `q` — Exit
 
-In Shape view, press `Enter` to see full query JSON and plan summary. Use `[c]` to copy query to clipboard or `[p]` to copy plan+query.
+### Detail View (Shape rows only):
+Press `Enter` on any row in Shape view to open query detail modal:
+
+```
+┌── Shape Detail ─────────────────────────────────┐
+│ Namespace: db.Col   Op: aggregate   Hash: 7ECA  3/7   │
+│ Plan: IXSCAN { IsActive: 1 }   App: MyApp      │
+│─────────────────────────────────────────────────│
+│ {                                                │
+│   "aggregate": "CollectionName",                 │
+│   "pipeline": [ ... ]                            │
+│ }                                                │
+│─────────────────────────────────────────────────│
+│ [c] Copy  [p] Copy plan+query  [←/→] Nav  [Esc] │
+└─────────────────────────────────────────────────┘
+```
+
+**Detail View Hotkeys:**
+- `←` / `→` — Navigate between stored query examples (up to 10 per shape)
+- `c` — Copy current query JSON to clipboard
+- `p` — Copy plan + query object to clipboard
+- `Esc` / `q` — Close detail view
+
+**Note:** Query detail shows up to 10 real query examples per shape. Each shape groups queries with same namespace + structure (queryHash). Query values differ, but structure is identical (e.g., different `$in` lists or filter values for same query pattern).
 
 ## Metrics
 
