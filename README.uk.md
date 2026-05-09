@@ -8,28 +8,29 @@
 pip install -r requirements.txt
 ```
 
-Вимоги: Python 3.10+
+Вимоги: Python 3.10+ та бібліотеки textual rich для TUI та таблиць
+
 
 ## Швидкий старт
 
 ```bash
 # CLI режим (таблиці Rich)
-python3 analyze.py sq-ucp.log
+python3 analyze.py mongodb.log
 
 # TUI режим (інтерактивний)
-python3 analyze.py sq-ucp.log --tui
+python3 analyze.py mongodb.log --tui
 
 # Групування за IP
-python3 analyze.py sq-ucp.log --group ip --limit 10
+python3 analyze.py mongodb.log --group ip --limit 10
 
-# Часовий розріз (по годинам)
-python3 analyze.py sq-ucp.log --time-bucket hour
+# Часовий розріз (по годинам, дефолтно по хвилинах)
+python3 analyze.py mongodb.log --time-bucket hour
 
 # З фільтруванням
-python3 analyze.py sq-ucp.log --ns Accessories --group shape
+python3 analyze.py mongodb.log --ns dbname --group shape
 
-# Піпінг з jq
-jq -c 'select(.attr.durationMillis > 1000)' sq-ucp.log | python3 analyze.py -
+# Piping з jq
+jq -c 'select(.attr.durationMillis > 1000)' mongodb.log | python3 analyze.py -
 ```
 
 ## Аргументи CLI
@@ -74,10 +75,22 @@ jq -c 'select(.attr.durationMillis > 1000)' sq-ucp.log | python3 analyze.py -
 
 ## Приклади
 
+Приклад рядка з Slow Query логом:
+```
+{"t":{"$date":"2026-05-09T10:56:07.828+03:00"},"s":"I",  "c":"COMMAND",  "id":51803,   "ctx":"conn68082","msg":"Slow query","attr":{"type":"command","ns":"dbname.CollectionName","appName":"ApplicationName","command":{"aggregate":"CollectionName","pipeline":[{"$project":{"IsActive":1,"subcategories":{"$objectToArray":"$ItemsBySubcategory"}}},{"$unwind":"$subcategories"},{"$match":{"subcategories.v":"3528142","IsActive":true}},{"$group":{"_id":null,"accessoryFilterIds":{"$addToSet":"$_id"}}},{"$lookup":{"from":"MainItemFilters","let":{"accessoryFilterIds":"$accessoryFilterIds"},"pipeline":[{"$match":{"$expr":{"$and":[{"$anyElementTrue":{"$map":{"input":"$$accessoryFilterIds","as":"filterId","in":{"$in":["$$filterId","$AccessoryFilterIds"]}}}},{"$eq":["$IsActive",true]}]}}}],"as":"mainFilters"}},{"$unwind":"$mainFilters"},{"$replaceRoot":{"newRoot":"$mainFilters"}},{"$unwind":"$ItemIds"},{"$group":{"_id":null,"uniqueItemIds":{"$addToSet":"$ItemIds"}}},{"$lookup":{"from":"Items","localField":"uniqueItemIds","foreignField":"_id","as":"items"}},{"$unwind":"$items"},{"$project":{"uniqueItemId":"$items._id","SubcategoryId":"$items.SubcategoryId"}},{"$group":{"_id":"$SubcategoryId","ItemIds":{"$addToSet":"$uniqueItemId"}}},{"$project":{"SubcategoryId":"$_id","ItemIds":1,"_id":0}}],"cursor":{},"$db":"dbname","lsid":{"id":{"$uuid":"abcdef00-1122-3344-5566-0123456789ab"}},"$clusterTime":{"clusterTime":{"$timestamp":{"t":1778313367,"i":2}},"signature":{"hash":{"$binary":{"base64":"ylslCpxdie7cyiglHNVd2cSNKc8=","subType":"0"}},"keyId":7604165921699004418}}},"planSummary":"IXSCAN { IsActive: 1 }","planningTimeMicros":116,"keysExamined":2791191,"docsExamined":12942,"cursorExhausted":true,"numYields":2791,"nreturned":9,"queryHash":"EABDCEBF","planCacheKey":"6B72B91E","queryFramework":"classic","reslen":31023,"locks":{"FeatureCompatibilityVersion":{"acquireCount":{"r":2800}},"Global":{"acquireCount":{"r":2800}},"Mutex":{"acquireCount":{"r":9}}},"readConcern":{"level":"local","provenance":"implicitDefault"},"writeConcern":{"w":1,"wtimeout":0,"provenance":"customDefault"},"storage":{},"remote":"172.16.0.249:51856","protocol":"op_msg","durationMillis":776}}
+```
+Наявні метрики:
+- `durationMillis` — тривалість запиту (мс)
+- `keysExamined` — індексних ключів переглянуто
+- `docsExamined` — документів переглянуто
+- `numYields` — виходів з блокування
+- `nreturned` — документів повернуто (на читаннях)
+- `reslen` — розмір відповіді (байти)
+
 ### По запитам (за замовчуванням)
 
 ```bash
-python3 analyze.py sq-ucp.log --limit 10
+python3 analyze.py mongodb.log --limit 10
 ```
 
 Показує топ 10 query shapes з метриками: count, p50/p90/max тривалість, загальна к-ть переглянутих документів.
@@ -85,7 +98,7 @@ python3 analyze.py sq-ucp.log --limit 10
 ### За IP-адресами
 
 ```bash
-python3 analyze.py sq-ucp.log --group ip --sort max --limit 5
+python3 analyze.py mongodb.log --group ip --sort max --limit 5
 ```
 
 Знайти IP, у яких найбільша тривалість запитів.
@@ -93,7 +106,7 @@ python3 analyze.py sq-ucp.log --group ip --sort max --limit 5
 ### За namespace + часовий розріз
 
 ```bash
-python3 analyze.py sq-ucp.log --ns assortment --time-bucket hour
+python3 analyze.py mongodb.log --ns assortment --time-bucket hour
 ```
 
 Показати динаміку slow queries з бази assortment по годинам.
@@ -101,35 +114,35 @@ python3 analyze.py sq-ucp.log --ns assortment --time-bucket hour
 ### Фільтр: довгі запити до однієї DB
 
 ```bash
-python3 analyze.py sq-ucp.log --app AccessoriesScheduler --min-duration 500 --group shape --limit 15
+python3 analyze.py mongodb.log --app dbnameScheduler --min-duration 500 --group shape --limit 15
 ```
 
-Топ запитів AccessoriesScheduler, які довше 500 ms.
+Топ запитів dbnameScheduler, які довше 500 ms.
 
-### Піп від jq
+### PIPE від jq
 
 ```bash
 # Тільки операції remove/update
-jq -c 'select(.attr.type == "remove" or .attr.type == "update")' sq-ucp.log | python3 analyze.py - --group ns
+jq -c 'select(.attr.type == "remove" or .attr.type == "update")' mongodb.log | python3 analyze.py - --group ns
 
 # Тільки aggregation на MainItemFilters
-jq -c 'select(.attr.ns == "Accessories.MainItemFilters" and (.attr.command | keys[0] == "aggregate"))' sq-ucp.log | python3 analyze.py -
+jq -c 'select(.attr.ns == "dbname.MainItemFilters" and (.attr.command | keys[0] == "aggregate"))' mongodb.log | python3 analyze.py -
 
 # Запити довше 1 сек
-jq -c 'select(.attr.durationMillis > 1000)' sq-ucp.log | python3 analyze.py - --group shape --limit 20
+jq -c 'select(.attr.durationMillis > 1000)' mongodb.log | python3 analyze.py - --group shape --limit 20
 ```
 
 ## TUI режим
 
 Запуск:
 ```bash
-python3 analyze.py sq-ucp.log --tui
+python3 analyze.py mongodb.log --tui
 ```
 
 Гарячі клавіші:
-- `1` — Розріз за Shape (query type)
-- `2` — Розріз за IP
-- `3` — Розріз за Namespace
+- `1` — Розріз за query type (Shape)
+- `2` — Розріз за колекцієй (Namespace)
+- `3` — Розріз за IP
 - `4` — Розріз за часом
 - `q` — Вихід
 
@@ -173,7 +186,7 @@ requirements.txt  — Dependencies
 
 - Парсинг 280MB лога (~38k запитів): ~3.2 sec
 - Пам'ять: ~300-500MB (зберігаються списки метрик для перцентилів)
-- Рекомендується піпінг через `jq` для великих фільтрування
+- Рекомендується pipe-ing через `jq` для великих фільтрування
 
 ## Notes
 
