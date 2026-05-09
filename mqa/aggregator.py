@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Tuple
 from collections import defaultdict
 from .models import QueryRecord, Stats
+from .shape_store import ShapeQueryStore
 
 
 class Aggregator:
@@ -15,7 +16,7 @@ class Aggregator:
         self.by_app: Dict[str, Stats] = {}
         self.by_time: Dict[datetime, Stats] = {}
         self.time_bucket_seconds = 60  # default: 1 minute
-        self.shape_examples: Dict[Tuple, QueryRecord] = {}
+        self.shape_store = ShapeQueryStore()
 
     def add_record(self, record: QueryRecord) -> None:
         """Add a record to aggregation"""
@@ -28,13 +29,12 @@ class Aggregator:
         self.by_ns.clear()
         self.by_app.clear()
         self.by_time.clear()
-        self.shape_examples.clear()
+        self.shape_store.clear()
 
         for record in self.records:
             # By shape: (ns, queryHash) tuple
             shape_key = (record.ns, record.query_hash or "")
-            if shape_key not in self.by_shape:
-                self.shape_examples[shape_key] = record
+            self.shape_store.add(shape_key, record)
             self._add_to_group(self.by_shape, shape_key, record)
 
             # By IP

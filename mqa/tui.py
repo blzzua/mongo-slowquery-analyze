@@ -43,11 +43,13 @@ def _copy_to_clipboard(text: str) -> str | None:
 
 
 class QueryDetailModal(ModalScreen):
-    """Modal showing full query command + plan for a shape"""
+    """Modal showing full query command + plan for a shape, with navigation"""
 
     BINDINGS = [
         Binding("c", "copy_query", "Copy query"),
         Binding("p", "copy_plan_query", "Copy plan+query"),
+        Binding("left", "prev_query", "Previous"),
+        Binding("right", "next_query", "Next"),
         Binding("escape", "dismiss", "Close"),
         Binding("q", "dismiss", "Close"),
     ]
@@ -94,26 +96,29 @@ class QueryDetailModal(ModalScreen):
     }
     """
 
-    def __init__(self, record: QueryRecord, **kwargs):
+    def __init__(self, queries: list[QueryRecord], index: int = 0, **kwargs):
         super().__init__(**kwargs)
-        self._record = record
+        self._queries = queries
+        self._idx = index
         self._status_timer = None
 
-    def compose(self) -> ComposeResult:
-        r = self._record
+    def _make_header(self, r: QueryRecord, idx: int, total: int) -> str:
         plan = r.plan_summary or "-"
         app = r.app_name or "-"
         qhash = (r.query_hash or "")[:8] or "-"
-
-        header_text = (
+        counter = f"[bold]{idx + 1}/{total}[/bold]"
+        return (
             f"[bold]Namespace:[/bold] {r.ns}  "
             f"[bold]Op:[/bold] {r.command_op}  "
             f"[bold]Hash:[/bold] {qhash}  "
-            f"[dim]\\[Esc] Close[/dim]\n"
+            f"{counter}  [dim]\\[Esc] Close[/dim]\n"
             f"[bold]Plan:[/bold] {plan}  "
             f"[bold]App:[/bold] {app}"
         )
 
+    def compose(self) -> ComposeResult:
+        r = self._queries[self._idx]
+        header_text = self._make_header(r, self._idx, len(self._queries))
         query_json = json.dumps(r.raw_command, indent=2, default=str)
 
         with Container(id="modal_container"):
@@ -122,9 +127,18 @@ class QueryDetailModal(ModalScreen):
                 yield Static(query_json, id="modal_content")
             yield Static("", id="modal_status")
             yield Static(
-                "[c] Copy query  [p] Copy plan+query  [Esc/q] Close",
+                "[c] Copy query  [p] Copy plan+query  [←/→] Prev/Next  [Esc/q] Close",
                 id="modal_footer",
             )
+
+    def _update_display(self) -> None:
+        r = self._queries[self._idx]
+        header = self.query_one("#modal_header")
+        content = self.query_one("#modal_content")
+        header.update(self._make_header(r, self._idx, len(self._queries)))
+        new_json = json.dumps(r.raw_command, indent=2, default=str)
+        content.update(new_json)
+        content.refresh()
 
     def _show_status(self, msg: str, error: bool = False) -> None:
         status = self.query_one("#modal_status")
@@ -136,8 +150,18 @@ class QueryDetailModal(ModalScreen):
         status.display = True
         self.set_timer(2, lambda: setattr(status, "display", False))
 
+    def action_prev_query(self) -> None:
+        if self._idx > 0:
+            self._idx -= 1
+            self._update_display()
+
+    def action_next_query(self) -> None:
+        if self._idx < len(self._queries) - 1:
+            self._idx += 1
+            self._update_display()
+
     def action_copy_query(self) -> None:
-        text = json.dumps(self._record.raw_command, indent=2, default=str)
+        text = json.dumps(self._queries[self._idx].raw_command, indent=2, default=str)
         path = _copy_to_clipboard(text)
         if path is None:
             self._show_status("Copied to clipboard")
@@ -145,9 +169,10 @@ class QueryDetailModal(ModalScreen):
             self._show_status(f"Saved to {path}", error=True)
 
     def action_copy_plan_query(self) -> None:
+        r = self._queries[self._idx]
         payload = {
-            "planSummary": self._record.plan_summary,
-            "command": self._record.raw_command,
+            "planSummary": r.plan_summary,
+            "command": r.raw_command,
         }
         text = json.dumps(payload, indent=2, default=str)
         path = _copy_to_clipboard(text)
@@ -329,9 +354,9 @@ class StatsTable(DataTable):
             return
         ns, qhash = row_key.split("|||", 1)
         shape_key = (ns, qhash)
-        record = self.aggregator.shape_examples.get(shape_key)
-        if record:
-            self.app.push_screen(QueryDetailModal(record))
+        queries = self.aggregator.shape_store.get(shape_key)
+        if queries:
+            self.app.push_screen(QueryDetailModal(queries))
 
 
 class AnalyzerApp:
