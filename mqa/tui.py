@@ -305,7 +305,7 @@ class StatsTable(DataTable):
 
     def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         """Handle column header click for sorting"""
-        col_key = str(event.column_key)
+        col_key = event.column_key.value
 
         # Don't sort by text columns
         if col_key in ("ns", "hash", "bucket", "ip"):
