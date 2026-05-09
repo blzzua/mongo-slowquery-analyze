@@ -2,7 +2,7 @@
 
 Tool for analyzing MongoDB slow query logs in Linux terminal. Groups queries by type, IP address, namespace. Computes statistics: count, average, p50, p90, min/max duration and other metrics.
 
-[README.uk.md](README.md українською)
+[README.md українською](README.uk.md)
 ## Installation
 
 ```bash
