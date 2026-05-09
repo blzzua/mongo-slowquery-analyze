@@ -73,6 +73,27 @@ jq -c 'select(.attr.durationMillis > 1000)' mongodb.log | python3 analyze.py -
 | `--tui` | Run interactive TUI |
 | `--no-tui` | Use CLI only (tables) |
 
+## Screenshots
+
+Query type (Shape): (tab 1)
+
+![image](screenshots/screen1.png)
+
+
+Collection (Namespace.CollectionName):
+
+![image](screenshots/screen2.png)
+
+
+By IP address:
+
+![image](screenshots/screen3.png)
+
+
+By Timing buckets:
+
+![image](screenshots/screen4.png)
+
 ## Examples
 
 Example line from Slow Query log:
