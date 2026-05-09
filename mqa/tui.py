@@ -1,127 +1,337 @@
-"""Textual TUI for MongoDB Slow Query Analyzer"""
+"""Textual TUI for MongoDB Slow Query Analyzer — DataTable version"""
 
+import json
+import subprocess
 from datetime import datetime
-from typing import Dict, Tuple
+from pathlib import Path
+from typing import Dict
 
 from textual.app import ComposeResult
-from textual.containers import Container, Vertical
+from textual.screen import ModalScreen
 from textual.widgets import Header, Footer, Static, DataTable
 from textual.binding import Binding
+from textual.containers import ScrollableContainer, Container
 
-from .models import Stats
 from .aggregator import Aggregator
+from .models import QueryRecord
 
 
-class StatsView(Static):
-    """Display stats as formatted text"""
+def _parse_num(v: str) -> float:
+    """Parse formatted number string back to float for sorting."""
+    try:
+        return float(str(v).replace(",", ""))
+    except (ValueError, AttributeError, TypeError):
+        return -1.0
 
-    DEFAULT_CSS = """
-    StatsView {
-        width: 100%;
+
+def _copy_to_clipboard(text: str) -> str | None:
+    """Copy text to clipboard. Returns None on success, or fallback path on failure."""
+    for cmd in (
+        ["xclip", "-selection", "clipboard"],
+        ["xsel", "--clipboard", "--input"],
+        ["wl-copy"],
+    ):
+        try:
+            subprocess.run(cmd, input=text.encode(), check=True,
+                           capture_output=True, timeout=2)
+            return None
+        except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            continue
+    path = "/tmp/mqa_query.json"
+    Path(path).write_text(text)
+    return path
+
+
+class QueryDetailModal(ModalScreen):
+    """Modal showing full query command + plan for a shape"""
+
+    BINDINGS = [
+        Binding("c", "copy_query", "Copy query"),
+        Binding("p", "copy_plan_query", "Copy plan+query"),
+        Binding("escape", "dismiss", "Close"),
+        Binding("q", "dismiss", "Close"),
+    ]
+
+    CSS = """
+    QueryDetailModal {
+        align: center middle;
+    }
+
+    #modal_container {
+        width: 90%;
+        height: 90%;
+        background: $surface;
+        border: solid $accent;
+        padding: 0;
+    }
+
+    #modal_header {
+        height: auto;
+        padding: 1 2;
+        background: $boost;
+        border-bottom: solid $accent;
+    }
+
+    #modal_body {
         height: 1fr;
-        overflow: auto;
-        padding: 1;
+        padding: 0 1;
+    }
+
+    #modal_footer {
+        height: 1;
+        padding: 0 2;
+        background: $boost;
+        border-top: solid $accent;
+        color: $text-muted;
+    }
+
+    #modal_status {
+        height: 1;
+        padding: 0 2;
+        background: $success;
+        color: $text;
+        display: none;
     }
     """
 
-    def __init__(self, aggregator: Aggregator, view_type: str = "shape"):
-        super().__init__()
+    def __init__(self, record: QueryRecord, **kwargs):
+        super().__init__(**kwargs)
+        self._record = record
+        self._status_timer = None
+
+    def compose(self) -> ComposeResult:
+        r = self._record
+        plan = r.plan_summary or "-"
+        app = r.app_name or "-"
+        qhash = (r.query_hash or "")[:8] or "-"
+
+        header_text = (
+            f"[bold]Namespace:[/bold] {r.ns}  "
+            f"[bold]Op:[/bold] {r.command_op}  "
+            f"[bold]Hash:[/bold] {qhash}  "
+            f"[dim]\\[Esc] Close[/dim]\n"
+            f"[bold]Plan:[/bold] {plan}  "
+            f"[bold]App:[/bold] {app}"
+        )
+
+        query_json = json.dumps(r.raw_command, indent=2, default=str)
+
+        with Container(id="modal_container"):
+            yield Static(header_text, id="modal_header")
+            with ScrollableContainer(id="modal_body"):
+                yield Static(query_json, id="modal_content")
+            yield Static("", id="modal_status")
+            yield Static(
+                "[c] Copy query  [p] Copy plan+query  [Esc/q] Close",
+                id="modal_footer",
+            )
+
+    def _show_status(self, msg: str, error: bool = False) -> None:
+        status = self.query_one("#modal_status")
+        status.update(msg)
+        if error:
+            status.styles.background = "red"
+        else:
+            status.styles.background = "green"
+        status.display = True
+        self.set_timer(2, lambda: setattr(status, "display", False))
+
+    def action_copy_query(self) -> None:
+        text = json.dumps(self._record.raw_command, indent=2, default=str)
+        path = _copy_to_clipboard(text)
+        if path is None:
+            self._show_status("Copied to clipboard")
+        else:
+            self._show_status(f"Saved to {path}", error=True)
+
+    def action_copy_plan_query(self) -> None:
+        payload = {
+            "planSummary": self._record.plan_summary,
+            "command": self._record.raw_command,
+        }
+        text = json.dumps(payload, indent=2, default=str)
+        path = _copy_to_clipboard(text)
+        if path is None:
+            self._show_status("Copied plan+query to clipboard")
+        else:
+            self._show_status(f"Saved to {path}", error=True)
+
+
+class StatsTable(DataTable):
+    """DataTable view for aggregated statistics — scrollable + sortable"""
+
+    def __init__(self, aggregator: Aggregator, view_type: str, **kwargs):
+        super().__init__(cursor_type="row", zebra_stripes=True, **kwargs)
         self.aggregator = aggregator
         self.view_type = view_type
+        self._sort_col = None
+        self._sort_reverse = True
 
-    def render(self) -> str:
-        lines = []
-        MAX_WIDTH = 160
+    def on_mount(self) -> None:
+        """Populate table when mounted"""
+        self.populate()
 
+    def populate(self) -> None:
+        """Populate table with data for current view"""
+        self.clear(columns=True)
         if self.view_type == "shape":
-            stats_dict = self.aggregator.get_shape_stats()
-            lines.append("BY QUERY SHAPE (ns + queryHash)")
-
-            # Calculate adaptive ns column width
-            # Fixed columns: Hash(12) + Count(8) + p50(8) + p90(8) + max(8) = 44
-            # Spaces: 5 (between 6 columns) = 5
-            # Total fixed: 49
-            # Available for ns: 160 - 49 = 111, but cap at reasonable value
-            max_ns_len = max((len(ns) for ns, _ in stats_dict.keys()), default=30)
-            ns_width = min(max_ns_len + 2, 100)  # +2 for buffer, max 100
-
-            lines.append("─" * MAX_WIDTH)
-            lines.append(f"{'Namespace':<{ns_width}} {'Hash':<12} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * MAX_WIDTH)
-
-            for (ns, qhash), stats in sorted(
-                stats_dict.items(),
-                key=lambda x: x[1].count,
-                reverse=True,
-            )[:30]:
-                dur = stats.get_metric("durationMillis")
-                p50 = dur.percentile(50) or 0
-                p90 = dur.percentile(90) or 0
-                mx = dur.max or 0
-                qh = qhash[:12] if qhash else "-"
-                lines.append(f"{ns:<{ns_width}} {qh:<12} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
-
+            self._populate_shape()
         elif self.view_type == "ip":
-            stats_dict = self.aggregator.get_ip_stats()
-            lines.append("BY REMOTE IP")
-            lines.append("─" * MAX_WIDTH)
-            lines.append(f"{'IP':<20} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * MAX_WIDTH)
-
-            for ip, stats in sorted(
-                stats_dict.items(),
-                key=lambda x: x[1].count,
-                reverse=True,
-            )[:30]:
-                dur = stats.get_metric("durationMillis")
-                p50 = dur.percentile(50) or 0
-                p90 = dur.percentile(90) or 0
-                mx = dur.max or 0
-                lines.append(f"{ip:<20} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
-
+            self._populate_ip()
         elif self.view_type == "ns":
-            stats_dict = self.aggregator.get_ns_stats()
-            lines.append("BY NAMESPACE")
-
-            # Calculate adaptive ns column width
-            # Fixed columns: Count(8) + p50(8) + p90(8) + max(8) = 32
-            # Spaces: 4 (between 5 columns) = 4
-            # Total fixed: 36
-            # Available for ns: 160 - 36 = 124
-            max_ns_len = max((len(ns) for ns in stats_dict.keys()), default=30)
-            ns_width = min(max_ns_len + 2, 120)  # +2 for buffer, max 120
-
-            lines.append("─" * MAX_WIDTH)
-            lines.append(f"{'Namespace':<{ns_width}} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * MAX_WIDTH)
-
-            for ns, stats in sorted(
-                stats_dict.items(),
-                key=lambda x: x[1].count,
-                reverse=True,
-            )[:30]:
-                dur = stats.get_metric("durationMillis")
-                p50 = dur.percentile(50) or 0
-                p90 = dur.percentile(90) or 0
-                mx = dur.max or 0
-                lines.append(f"{ns:<{ns_width}} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
-
+            self._populate_ns()
         elif self.view_type == "time":
-            stats_dict = self.aggregator.get_time_stats()
-            lines.append("BY TIME")
-            lines.append("─" * MAX_WIDTH)
-            lines.append(f"{'Bucket':<25} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8} {'avg':>8}")
-            lines.append("─" * MAX_WIDTH)
+            self._populate_time()
 
-            for bucket, stats in sorted(stats_dict.items())[-30:]:
-                dur = stats.get_metric("durationMillis")
-                p50 = dur.percentile(50) or 0
-                p90 = dur.percentile(90) or 0
-                mx = dur.max or 0
-                avg = dur.avg
-                lines.append(f"{bucket.isoformat()[:19]:<25} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f} {avg:>8.0f}")
+    def _populate_shape(self) -> None:
+        """Populate 'by query shape' view"""
+        stats_dict = self.aggregator.get_shape_stats()
 
-        return "\n".join(lines)
+        max_ns = max((len(ns) for ns, _ in stats_dict.keys()), default=30)
+        ns_width = min(max_ns + 2, 100)
+
+        self.add_column("Namespace", width=ns_width, key="ns")
+        self.add_column("Hash", key="hash")
+        self.add_column("Cnt", key="cnt")
+        self.add_column("p50", key="p50")
+        self.add_column("p90", key="p90")
+        self.add_column("max", key="max")
+        self.add_column("Docs", key="docs")
+        self.add_column("Yield", key="yield")
+
+        for (ns, qhash), stats in sorted(
+            stats_dict.items(), key=lambda x: x[1].count, reverse=True
+        ):
+            dur = stats.get_metric("durationMillis")
+            docs = stats.get_metric("docsExamined")
+            yld = stats.get_metric("numYields")
+
+            row_key = f"{ns}|||{qhash}"
+            self.add_row(
+                ns,
+                (qhash or "")[:8],
+                f"{stats.count:,}",
+                f"{dur.percentile(50) or 0:.0f}",
+                f"{dur.percentile(90) or 0:.0f}",
+                f"{dur.max or 0:.0f}",
+                f"{docs.sum:,.0f}",
+                f"{yld.avg:.1f}",
+                key=row_key,
+            )
+
+    def _populate_ip(self) -> None:
+        """Populate 'by IP' view"""
+        stats_dict = self.aggregator.get_ip_stats()
+
+        self.add_column("IP", key="ip")
+        self.add_column("Cnt", key="cnt")
+        self.add_column("p50", key="p50")
+        self.add_column("p90", key="p90")
+        self.add_column("max", key="max")
+        self.add_column("Keys", key="keys")
+        self.add_column("Yield", key="yield")
+
+        for ip, stats in sorted(
+            stats_dict.items(), key=lambda x: x[1].count, reverse=True
+        ):
+            dur = stats.get_metric("durationMillis")
+            keys = stats.get_metric("keysExamined")
+            yld = stats.get_metric("numYields")
+
+            self.add_row(
+                ip,
+                f"{stats.count:,}",
+                f"{dur.percentile(50) or 0:.0f}",
+                f"{dur.percentile(90) or 0:.0f}",
+                f"{dur.max or 0:.0f}",
+                f"{keys.sum:,.0f}",
+                f"{yld.avg:.1f}",
+            )
+
+    def _populate_ns(self) -> None:
+        """Populate 'by namespace' view"""
+        stats_dict = self.aggregator.get_ns_stats()
+
+        max_ns = max((len(ns) for ns in stats_dict.keys()), default=30)
+        ns_width = min(max_ns + 2, 120)
+
+        self.add_column("Namespace", width=ns_width, key="ns")
+        self.add_column("Cnt", key="cnt")
+        self.add_column("p50", key="p50")
+        self.add_column("p90", key="p90")
+        self.add_column("max", key="max")
+        self.add_column("Docs", key="docs")
+        self.add_column("Yield", key="yield")
+
+        for ns, stats in sorted(
+            stats_dict.items(), key=lambda x: x[1].count, reverse=True
+        ):
+            dur = stats.get_metric("durationMillis")
+            docs = stats.get_metric("docsExamined")
+            yld = stats.get_metric("numYields")
+
+            self.add_row(
+                ns,
+                f"{stats.count:,}",
+                f"{dur.percentile(50) or 0:.0f}",
+                f"{dur.percentile(90) or 0:.0f}",
+                f"{dur.max or 0:.0f}",
+                f"{docs.sum:,.0f}",
+                f"{yld.avg:.1f}",
+            )
+
+    def _populate_time(self) -> None:
+        """Populate 'by time' view"""
+        stats_dict = self.aggregator.get_time_stats()
+
+        self.add_column("Bucket", key="bucket")
+        self.add_column("Cnt", key="cnt")
+        self.add_column("p50", key="p50")
+        self.add_column("p90", key="p90")
+        self.add_column("max", key="max")
+        self.add_column("avg", key="avg")
+
+        for bucket, stats in sorted(stats_dict.items()):
+            dur = stats.get_metric("durationMillis")
+
+            self.add_row(
+                bucket.isoformat()[:19],
+                f"{stats.count:,}",
+                f"{dur.percentile(50) or 0:.0f}",
+                f"{dur.percentile(90) or 0:.0f}",
+                f"{dur.max or 0:.0f}",
+                f"{dur.avg:.1f}",
+            )
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """Handle column header click for sorting"""
+        col_key = str(event.column_key)
+
+        # Don't sort by text columns
+        if col_key in ("ns", "hash", "bucket", "ip"):
+            return
+
+        # Toggle reverse if same column, else reset to desc
+        if col_key == self._sort_col:
+            self._sort_reverse = not self._sort_reverse
+        else:
+            self._sort_col = col_key
+            self._sort_reverse = True
+
+        self.sort(col_key, key=_parse_num, reverse=self._sort_reverse)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Open detail modal on Enter for shape rows"""
+        if self.view_type != "shape":
+            return
+        row_key = event.row_key.value
+        if not row_key or "|||" not in row_key:
+            return
+        ns, qhash = row_key.split("|||", 1)
+        shape_key = (ns, qhash)
+        record = self.aggregator.shape_examples.get(shape_key)
+        if record:
+            self.app.push_screen(QueryDetailModal(record))
 
 
 class AnalyzerApp:
@@ -142,61 +352,85 @@ class AnalyzerApp:
                 layout: vertical;
             }
 
+            #title {
+                dock: top;
+                height: 1;
+                padding: 0 1;
+                background: $boost;
+                color: $text;
+                border-bottom: solid $accent;
+            }
+
             #summary {
-                height: 4;
+                height: 3;
                 border: solid $accent;
                 padding: 1;
             }
 
             #tabs {
                 height: 1;
+                padding: 0 1;
             }
 
-            #view {
+            #table_shape, #table_ns, #table_ip, #table_time {
                 height: 1fr;
+            }
+
+            #table_shape {
+                display: block;
+            }
+
+            #table_ns, #table_ip, #table_time {
+                display: none;
             }
             """
 
             BINDINGS = [
-                Binding("q", "quit", "Quit"),
-                Binding("1", "view_shape", "Shape"),
-                Binding("2", "view_ip", "IP"),
-                Binding("3", "view_ns", "NS"),
+                Binding("1", "view_shape", "Query Type"),
+                Binding("2", "view_ns", "Collection"),
+                Binding("3", "view_ip", "IP"),
                 Binding("4", "view_time", "Time"),
+                Binding("q", "quit", "Quit"),
             ]
 
             def compose(self) -> ComposeResult:
-                yield Header()
+                yield Header(show_clock=False)
+                yield Static("MongoDB Slow Query Analyzer", id="title")
 
                 summary_text = f"Total Records: {len(self.app_aggregator.records):,}"
                 if self.app_aggregator.records:
                     start = min(r.timestamp for r in self.app_aggregator.records)
                     end = max(r.timestamp for r in self.app_aggregator.records)
-                    summary_text += f" | Period: {start.isoformat()[:19]} to {end.isoformat()[:19]}"
+                    summary_text += (
+                        f" | Period: {start.isoformat()[:19]} to {end.isoformat()[:19]}"
+                    )
 
-                yield Static(f"[1] Shape  [2] IP  [3] NS  [4] Time  [q] Quit", id="tabs")
                 yield Static(summary_text, id="summary")
+                yield Static("[1] Query Type  [2] Collection  [3] IP  [4] Time  [q] Quit  [Enter] Detail", id="tabs")
 
-                self.current_view = StatsView(self.app_aggregator, "shape")
-                yield self.current_view
+                yield StatsTable(self.app_aggregator, "shape", id="table_shape")
+                yield StatsTable(self.app_aggregator, "ns", id="table_ns")
+                yield StatsTable(self.app_aggregator, "ip", id="table_ip")
+                yield StatsTable(self.app_aggregator, "time", id="table_time")
 
                 yield Footer()
 
-            def action_view_shape(self) -> None:
-                self.current_view.view_type = "shape"
-                self.current_view.update(self.current_view.render())
+            def _show_tab(self, active_id: str) -> None:
+                """Show active tab, hide others"""
+                for table_id in ("table_shape", "table_ns", "table_ip", "table_time"):
+                    self.query_one(f"#{table_id}").display = (table_id == active_id)
 
-            def action_view_ip(self) -> None:
-                self.current_view.view_type = "ip"
-                self.current_view.update(self.current_view.render())
+            def action_view_shape(self) -> None:
+                self._show_tab("table_shape")
 
             def action_view_ns(self) -> None:
-                self.current_view.view_type = "ns"
-                self.current_view.update(self.current_view.render())
+                self._show_tab("table_ns")
+
+            def action_view_ip(self) -> None:
+                self._show_tab("table_ip")
 
             def action_view_time(self) -> None:
-                self.current_view.view_type = "time"
-                self.current_view.update(self.current_view.render())
+                self._show_tab("table_time")
 
         app = MongoAnalyzerApp()
         app.app_aggregator = self.aggregator

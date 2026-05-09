@@ -17,6 +17,7 @@ class QueryRecord:
     app_name: Optional[str]
     remote_ip: str
     plan_summary: Optional[str]
+    raw_command: dict
     duration_ms: int
     keys_examined: Optional[int]
     docs_examined: Optional[int]

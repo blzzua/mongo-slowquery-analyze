@@ -37,6 +37,12 @@ def parse_line(line: str) -> Optional[QueryRecord]:
     cmd = attr.get("command", {})
     command_op = next(iter(cmd), "unknown") if cmd else "unknown"
 
+    # For getMore — originatingCommand has the real query structure
+    if command_op == "getMore":
+        raw_command = attr.get("originatingCommand", cmd)
+    else:
+        raw_command = cmd
+
     # Extract namespace parts
     parts = ns.split(".", 1)
     db = parts[0] if parts else ""
@@ -66,6 +72,7 @@ def parse_line(line: str) -> Optional[QueryRecord]:
         app_name=attr.get("appName"),
         remote_ip=remote_ip,
         plan_summary=attr.get("planSummary"),
+        raw_command=raw_command,
         duration_ms=duration_ms,
         keys_examined=keys_examined,
         docs_examined=docs_examined,
