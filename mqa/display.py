@@ -9,7 +9,7 @@ class DisplayFormatter:
     """Format and display aggregation results with Rich"""
 
     def __init__(self, console: Optional[Console] = None):
-        self.console = console or Console()
+        self.console = console or Console(width=160)
 
     def format_number(self, value: Optional[int | float]) -> str:
         """Format number with thousands separator"""
@@ -27,16 +27,16 @@ class DisplayFormatter:
         sort_desc: bool = True,
     ) -> None:
         """Display stats grouped by (ns, queryHash)"""
-        table = Table(title="By Query Shape (ns + queryHash)")
+        table = Table(title="By Query Shape (ns + queryHash)", width=160, padding=(0, 1))
 
-        table.add_column("Namespace", style="cyan")
-        table.add_column("QueryHash", style="magenta")
-        table.add_column("Count", justify="right")
-        table.add_column("p50ms", justify="right")
-        table.add_column("p90ms", justify="right")
-        table.add_column("maxms", justify="right")
-        table.add_column("DocsExam", justify="right")
-        table.add_column("AvgYields", justify="right")
+        table.add_column("Namespace", style="cyan", no_wrap=True)
+        table.add_column("Hash", style="magenta")
+        table.add_column("Cnt", justify="right")
+        table.add_column("p50", justify="right")
+        table.add_column("p90", justify="right")
+        table.add_column("max", justify="right")
+        table.add_column("Docs", justify="right")
+        table.add_column("Yield", justify="right")
 
         # Sort items
         sorted_items = self._sort_stats(stats_dict, sort_by, sort_desc)
@@ -73,15 +73,15 @@ class DisplayFormatter:
         sort_desc: bool = True,
     ) -> None:
         """Display stats grouped by IP"""
-        table = Table(title="By Remote IP")
+        table = Table(title="By Remote IP", width=160, padding=(0, 1))
 
-        table.add_column("IP Address", style="cyan")
-        table.add_column("Count", justify="right")
-        table.add_column("p50ms", justify="right")
-        table.add_column("p90ms", justify="right")
-        table.add_column("maxms", justify="right")
-        table.add_column("KeysExam", justify="right")
-        table.add_column("AvgYields", justify="right")
+        table.add_column("IP", style="cyan")
+        table.add_column("Cnt", justify="right")
+        table.add_column("p50", justify="right")
+        table.add_column("p90", justify="right")
+        table.add_column("max", justify="right")
+        table.add_column("Keys", justify="right")
+        table.add_column("Yield", justify="right")
 
         sorted_items = self._sort_stats(stats_dict, sort_by, sort_desc)
         if limit:
@@ -116,15 +116,15 @@ class DisplayFormatter:
         sort_desc: bool = True,
     ) -> None:
         """Display stats grouped by namespace"""
-        table = Table(title="By Namespace")
+        table = Table(title="By Namespace", width=160, padding=(0, 1))
 
-        table.add_column("Namespace", style="cyan")
-        table.add_column("Count", justify="right")
-        table.add_column("p50ms", justify="right")
-        table.add_column("p90ms", justify="right")
-        table.add_column("maxms", justify="right")
-        table.add_column("DocsExam", justify="right")
-        table.add_column("AvgYields", justify="right")
+        table.add_column("Namespace", style="cyan", no_wrap=True)
+        table.add_column("Cnt", justify="right")
+        table.add_column("p50", justify="right")
+        table.add_column("p90", justify="right")
+        table.add_column("max", justify="right")
+        table.add_column("Docs", justify="right")
+        table.add_column("Yield", justify="right")
 
         sorted_items = self._sort_stats(stats_dict, sort_by, sort_desc)
         if limit:
@@ -157,14 +157,14 @@ class DisplayFormatter:
         limit: Optional[int] = None,
     ) -> None:
         """Display stats grouped by time"""
-        table = Table(title="By Time")
+        table = Table(title="By Time", width=160, padding=(0, 1))
 
         table.add_column("Bucket", style="cyan")
-        table.add_column("Count", justify="right")
-        table.add_column("p50ms", justify="right")
-        table.add_column("p90ms", justify="right")
-        table.add_column("maxms", justify="right")
-        table.add_column("Avg(ms)", justify="right")
+        table.add_column("Cnt", justify="right")
+        table.add_column("p50", justify="right")
+        table.add_column("p90", justify="right")
+        table.add_column("max", justify="right")
+        table.add_column("avg", justify="right")
 
         sorted_items = sorted(stats_dict.items(), key=lambda x: x[0])
         if limit:
@@ -190,7 +190,9 @@ class DisplayFormatter:
 
     def display_summary(self, total_records: int, time_span: Optional[Tuple] = None):
         """Display summary info"""
-        table = Table(title="Summary")
+        table = Table(title="Summary", width=160)
+        table.add_column("Metric", width=30)
+        table.add_column("Value", width=128)
         table.add_row("Total Records", self.format_number(total_records))
         if time_span:
             start, end = time_span
