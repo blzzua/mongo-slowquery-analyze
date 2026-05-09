@@ -10,7 +10,7 @@ class DisplayFormatter:
 
     def __init__(self, console: Optional[Console] = None):
         self.console = console or Console(width=160)
-
+        
     def format_number(self, value: Optional[int | float]) -> str:
         """Format number with thousands separator"""
         if value is None:

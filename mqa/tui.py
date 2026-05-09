@@ -31,13 +31,23 @@ class StatsView(Static):
 
     def render(self) -> str:
         lines = []
+        MAX_WIDTH = 160
 
         if self.view_type == "shape":
             stats_dict = self.aggregator.get_shape_stats()
             lines.append("BY QUERY SHAPE (ns + queryHash)")
-            lines.append("─" * 100)
-            lines.append(f"{'Namespace':<35} {'Hash':<12} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * 100)
+
+            # Calculate adaptive ns column width
+            # Fixed columns: Hash(12) + Count(8) + p50(8) + p90(8) + max(8) = 44
+            # Spaces: 5 (between 6 columns) = 5
+            # Total fixed: 49
+            # Available for ns: 160 - 49 = 111, but cap at reasonable value
+            max_ns_len = max((len(ns) for ns, _ in stats_dict.keys()), default=30)
+            ns_width = min(max_ns_len + 2, 100)  # +2 for buffer, max 100
+
+            lines.append("─" * MAX_WIDTH)
+            lines.append(f"{'Namespace':<{ns_width}} {'Hash':<12} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
+            lines.append("─" * MAX_WIDTH)
 
             for (ns, qhash), stats in sorted(
                 stats_dict.items(),
@@ -49,14 +59,14 @@ class StatsView(Static):
                 p90 = dur.percentile(90) or 0
                 mx = dur.max or 0
                 qh = qhash[:12] if qhash else "-"
-                lines.append(f"{ns:<35} {qh:<12} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
+                lines.append(f"{ns:<{ns_width}} {qh:<12} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
 
         elif self.view_type == "ip":
             stats_dict = self.aggregator.get_ip_stats()
             lines.append("BY REMOTE IP")
-            lines.append("─" * 100)
+            lines.append("─" * MAX_WIDTH)
             lines.append(f"{'IP':<20} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * 100)
+            lines.append("─" * MAX_WIDTH)
 
             for ip, stats in sorted(
                 stats_dict.items(),
@@ -72,9 +82,18 @@ class StatsView(Static):
         elif self.view_type == "ns":
             stats_dict = self.aggregator.get_ns_stats()
             lines.append("BY NAMESPACE")
-            lines.append("─" * 100)
-            lines.append(f"{'Namespace':<40} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
-            lines.append("─" * 100)
+
+            # Calculate adaptive ns column width
+            # Fixed columns: Count(8) + p50(8) + p90(8) + max(8) = 32
+            # Spaces: 4 (between 5 columns) = 4
+            # Total fixed: 36
+            # Available for ns: 160 - 36 = 124
+            max_ns_len = max((len(ns) for ns in stats_dict.keys()), default=30)
+            ns_width = min(max_ns_len + 2, 120)  # +2 for buffer, max 120
+
+            lines.append("─" * MAX_WIDTH)
+            lines.append(f"{'Namespace':<{ns_width}} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8}")
+            lines.append("─" * MAX_WIDTH)
 
             for ns, stats in sorted(
                 stats_dict.items(),
@@ -85,14 +104,14 @@ class StatsView(Static):
                 p50 = dur.percentile(50) or 0
                 p90 = dur.percentile(90) or 0
                 mx = dur.max or 0
-                lines.append(f"{ns:<40} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
+                lines.append(f"{ns:<{ns_width}} {stats.count:>8} {p50:>8.0f} {p90:>8.0f} {mx:>8.0f}")
 
         elif self.view_type == "time":
             stats_dict = self.aggregator.get_time_stats()
             lines.append("BY TIME")
-            lines.append("─" * 100)
+            lines.append("─" * MAX_WIDTH)
             lines.append(f"{'Bucket':<25} {'Count':>8} {'p50ms':>8} {'p90ms':>8} {'max':>8} {'avg':>8}")
-            lines.append("─" * 100)
+            lines.append("─" * MAX_WIDTH)
 
             for bucket, stats in sorted(stats_dict.items())[-30:]:
                 dur = stats.get_metric("durationMillis")
